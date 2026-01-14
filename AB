@@ -1,0 +1,245 @@
+CREATE TABLE Teams (
+    team_id INT PRIMARY KEY AUTO_INCREMENT,
+    team_name VARCHAR(100) NOT NULL,
+    team_logo VARCHAR(255),
+    league_id INT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE Leagues (
+    league_id INT PRIMARY KEY AUTO_INCREMENT,
+    league_name VARCHAR(100) NOT NULL,
+    country VARCHAR(50),
+    season VARCHAR(20),
+    start_date DATE,
+    end_date DATE
+);
+
+
+CREATE TABLE Matches (
+    match_id INT PRIMARY KEY AUTO_INCREMENT,
+    league_id INT,
+    home_team_id INT,
+    away_team_id INT,
+    match_date DATETIME NOT NULL,
+    stadium VARCHAR(100),
+    status ENUM('scheduled', 'live', 'finished', 'postponed', 'cancelled'),
+    home_score INT DEFAULT 0,
+    away_score INT DEFAULT 0,
+    referee VARCHAR(100),
+    attendance INT,
+    FOREIGN KEY (league_id) REFERENCES Leagues(league_id),
+    FOREIGN KEY (home_team_id) REFERENCES Teams(team_id),
+    FOREIGN KEY (away_team_id) REFERENCES Teams(team_id)
+);
+
+
+CREATE TABLE MatchEvents (
+    event_id INT PRIMARY KEY AUTO_INCREMENT,
+    match_id INT,
+    minute INT,
+    event_type ENUM('goal', 'yellow_card', 'red_card', 'substitution', 'penalty', 'own_goal'),
+    player_id INT,
+    team_id INT,
+    details TEXT,
+    FOREIGN KEY (match_id) REFERENCES Matches(match_id)
+);
+
+
+
+CREATE TABLE Players (
+    player_id INT PRIMARY KEY AUTO_INCREMENT,
+    player_name VARCHAR(100) NOT NULL,
+    team_id INT,
+    position VARCHAR(50),
+    jersey_number INT,
+    nationality VARCHAR(50),
+    FOREIGN KEY (team_id) REFERENCES Teams(team_id)
+);
+
+
+CREATE TABLE Substitutions (
+    sub_id INT PRIMARY KEY AUTO_INCREMENT,
+    match_id INT,
+    minute INT,
+    player_in_id INT,
+    player_out_id INT,
+    team_id INT,
+    FOREIGN KEY (match_id) REFERENCES Matches(match_id)
+);
+
+
+CREATE TABLE Notifications (
+    notification_id INT PRIMARY KEY AUTO_INCREMENT,
+    user_id INT,
+    match_id INT,
+    notification_type ENUM('kickoff', 'halftime', 'fulltime', 'goal', 'card', 'custom'),
+    notification_time DATETIME,
+    sent BOOLEAN DEFAULT FALSE,
+    delivery_method ENUM('push', 'email', 'sms'),
+    FOREIGN KEY (match_id) REFERENCES Matches(match_id)
+);
+
+
+CREATE TABLE MatchSummaries (
+    summary_id INT PRIMARY KEY AUTO_INCREMENT,
+    match_id INT UNIQUE,
+    summary_text TEXT,
+    highlights TEXT, -- روابط فيديو
+    possession_home INT,
+    possession_away INT,
+    shots_home INT,
+    shots_away INT,
+    corners_home INT,
+    corners_away INT,
+    created_by VARCHAR(100),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (match_id) REFERENCES Matches(match_id)
+);
+
+
+CREATE TABLE News (
+    news_id INT PRIMARY KEY AUTO_INCREMENT,
+    title VARCHAR(255) NOT NULL,
+    content TEXT,
+    category ENUM('exclusive', 'transfer', 'injury', 'match_preview', 'match_review'),
+    related_match_id INT,
+    related_team_id INT,
+    source VARCHAR(100),
+    publish_date DATETIME,
+    is_exclusive BOOLEAN DEFAULT FALSE,
+    thumbnail_url VARCHAR(255),
+    FOREIGN KEY (related_match_id) REFERENCES Matches(match_id),
+    FOREIGN KEY (related_team_id) REFERENCES Teams(team_id)
+);
+
+
+CREATE TABLE UserPreferences (
+    preference_id INT PRIMARY KEY AUTO_INCREMENT,
+    user_id INT,
+    favorite_team_id INT,
+    preferred_leagues JSON, -- قائمة الدوريات المفضلة
+    notification_settings JSON, -- إعدادات التنبيهات
+    language VARCHAR(10) DEFAULT 'ar',
+    FOREIGN KEY (favorite_team_id) REFERENCES Teams(team_id)
+);
+
+
+
+CREATE VIEW MatchSchedule AS
+SELECT 
+    m.match_id,
+    m.match_date,
+    ht.team_name AS home_team,
+    at.team_name AS away_team,
+    l.league_name,
+    m.stadium,
+    m.status
+FROM Matches m
+JOIN Teams ht ON m.home_team_id = ht.team_id
+JOIN Teams at ON m.away_team_id = at.team_id
+JOIN Leagues l ON m.league_id = l.league_id;
+
+
+CREATE VIEW MatchStatistics AS
+SELECT 
+    m.match_id,
+    ht.team_name AS home_team,
+    at.team_name AS away_team,
+    m.home_score,
+    m.away_score,
+    COUNT(CASE WHEN me.event_type = 'goal' AND me.team_id = m.home_team_id THEN 1 END) AS home_goals,
+    COUNT(CASE WHEN me.event_type = 'goal' AND me.team_id = m.away_team_id THEN 1 END) AS away_goals,
+    COUNT(CASE WHEN me.event_type = 'yellow_card' AND me.team_id = m.home_team_id THEN 1 END) AS home_yellows,
+    COUNT(CASE WHEN me.event_type = 'yellow_card' AND me.team_id = m.away_team_id THEN 1 END) AS away_yellows
+FROM Matches m
+JOIN Teams ht ON m.home_team_id = ht.team_id
+JOIN Teams at ON m.away_team_id = at.team_id
+LEFT JOIN MatchEvents me ON m.match_id = me.match_id
+GROUP BY m.match_id;
+
+
+
+DELIMITER $$
+CREATE PROCEDURE AddMatchNotification(
+    IN p_match_id INT,
+    IN p_notification_type VARCHAR(50),
+    IN p_minutes_before INT
+)
+BEGIN
+    DECLARE match_time DATETIME;
+    
+    SELECT match_date INTO match_time 
+    FROM Matches 
+    WHERE match_id = p_match_id;
+    
+    INSERT INTO Notifications (match_id, notification_type, notification_time)
+    VALUES (p_match_id, p_notification_type, DATE_SUB(match_time, INTERVAL p_minutes_before MINUTE));
+END$$
+DELIMITER ;
+
+
+
+DELIMITER $$
+CREATE PROCEDURE GenerateMatchSummary(IN p_match_id INT)
+BEGIN
+    INSERT INTO MatchSummaries (match_id, summary_text)
+    SELECT 
+        m.match_id,
+        CONCAT(
+            'فاز ', 
+            CASE 
+                WHEN m.home_score > m.away_score THEN ht.team_name
+                WHEN m.away_score > m.home_score THEN at.team_name
+                ELSE 'تعادل'
+            END,
+            ' بنتيجة ', m.home_score, '-', m.away_score
+        ) AS summary
+    FROM Matches m
+    JOIN Teams ht ON m.home_team_id = ht.team_id
+    JOIN Teams at ON m.away_team_id = at.team_id
+    WHERE m.match_id = p_match_id;
+END$$
+DELIMITER ;
+
+
+
+DELIMITER $$
+CREATE TRIGGER UpdateMatchStatus
+BEFORE UPDATE ON Matches
+FOR EACH ROW
+BEGIN
+    IF NEW.match_date < NOW() AND OLD.status = 'scheduled' THEN
+        SET NEW.status = 'finished';
+    END IF;
+END$$
+DELIMITER ;
+
+
+
+// 1. الحصول على مواعيد المباريات
+GET /api/matches/schedule?date=2024-01-15&league=premier-league
+
+// 2. تفاصيل المباراة
+GET /api/matches/{match_id}/details
+
+// 3. أحداث المباراة (أهداف، كروت، تبديلات)
+GET /api/matches/{match_id}/events
+
+// 4. إحصائيات المباراة
+GET /api/matches/{match_id}/statistics
+
+// 5. الأخبار الحصرية
+GET /api/news/exclusive?team_id=1&limit=10
+
+// 6. إعداد التنبيهات
+POST /api/notifications/subscribe
+Body: { match_id, notification_types[], delivery_method }
+
+// 7. ملخص المباراة
+GET /api/matches/{match_id}/summary
+
+
+
+
+
